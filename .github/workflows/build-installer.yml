@@ -1,36 +1,46 @@
-# Builds the Windows installer on GitHub's machines.
+# Builds, tests and releases the Windows installer. Fully automatic:
 #
-#   - every push to main / every PR: build, unit-test, smoke-test the packaged
-#     app, and attach the installer to the run as a downloadable artifact;
-#   - a version tag (git tag v0.2.0 && git push --tags): the same, plus a
-#     GitHub Release with the installer attached, versioned from the tag;
-#   - or run it by hand from the Actions tab ("Run workflow").
+#   - a pull request: build + smoke-test, installer attached to the run;
+#   - a push to main: the same, and if the commits since the last release
+#     include a feat/fix/perf, a new versioned GitHub Release with the
+#     installer (version from .github/scripts/release.cjs);
+#   - the game released (EternaVerseApp's release workflow sends
+#     `game-released`): rebuild with that exact game version and release,
+#     bumped as much as the game was;
+#   - by hand: Actions tab -> "Build installer" -> "Run workflow".
 #
-# The game itself comes from the EternaVerseApp repo, checked out next to this
-# one exactly like the local folder layout, so `build:web` finds it at
-# ../EternaVerseApp. That repo is public today; if it ever goes private, add a
-# repository secret WEB_REPO_TOKEN (a fine-grained token with read access to
-# EternaVerseApp) and nothing else needs to change.
+# The installer always bundles a RELEASED game version (the latest
+# EternaVerseApp release, or the one just announced) - never whatever
+# happens to be on its main branch - so every desktop release says exactly
+# which game it contains.
 name: Build installer
 
 on:
   push:
     branches: [main]
-    tags: ["v*"]
   pull_request:
+  repository_dispatch:
+    types: [game-released]
   workflow_dispatch:
     inputs:
       web_ref:
-        description: "EternaVerseApp branch, tag or commit to build"
+        description: "EternaVerseApp ref to bundle (empty = its latest release)"
         required: false
-        default: "main"
+        default: ""
+      bump:
+        description: "Force a desktop release of at least this size"
+        type: choice
+        options: [none, patch, minor, major]
+        default: none
 
 permissions:
-  contents: write # only used to publish a Release on version tags
+  contents: write # create tags and releases
 
 concurrency:
-  group: installer-${{ github.ref }}
-  cancel-in-progress: true
+  # PR runs replace each other; main/release runs queue so a release is never
+  # cut off halfway.
+  group: installer-${{ github.event_name == 'pull_request' && github.ref || 'main' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   windows:
@@ -41,12 +51,35 @@ jobs:
         uses: actions/checkout@v5
         with:
           path: EternaVerseDesktop
+          fetch-depth: 0 # full history + tags, for the release version
+
+      - name: Pick the game version to bundle
+        id: game
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DISPATCH_VERSION: ${{ github.event.client_payload.version }}
+          DISPATCH_BUMP: ${{ github.event.client_payload.bump }}
+          INPUT_REF: ${{ inputs.web_ref }}
+          INPUT_BUMP: ${{ inputs.bump }}
+        run: |
+          if [ -n "$DISPATCH_VERSION" ]; then
+            ref="v$DISPATCH_VERSION"; bump="${DISPATCH_BUMP:-patch}"
+          elif [ -n "$INPUT_REF" ]; then
+            ref="$INPUT_REF"; bump="${INPUT_BUMP:-none}"
+          else
+            ref=$(gh release view --repo KhamessiTaha/EternaVerseApp --json tagName -q .tagName 2>/dev/null || true)
+            ref="${ref:-main}"; bump="${INPUT_BUMP:-none}"
+          fi
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          echo "bump=$bump" >> "$GITHUB_OUTPUT"
+          echo "Bundling EternaVerseApp $ref (outside bump: $bump)"
 
       - name: Check out the game (EternaVerseApp)
         uses: actions/checkout@v5
         with:
           repository: KhamessiTaha/EternaVerseApp
-          ref: ${{ inputs.web_ref || 'main' }}
+          ref: ${{ steps.game.outputs.ref }}
           path: EternaVerseApp
           token: ${{ secrets.WEB_REPO_TOKEN || github.token }}
 
@@ -77,33 +110,48 @@ jobs:
         working-directory: EternaVerseDesktop
         run: npm test
 
-      - name: Version from tag
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Plan the release
+        id: plan
+        if: github.event_name != 'pull_request'
         working-directory: EternaVerseDesktop
         shell: bash
-        run: npm version "${GITHUB_REF_NAME#v}" --no-git-tag-version --allow-same-version
+        run: >-
+          node .github/scripts/release.cjs plan
+          --extra-bump "${{ steps.game.outputs.bump }}"
+          --note "Bundles the game at **EternaVerseApp ${{ steps.game.outputs.ref }}** (https://github.com/KhamessiTaha/EternaVerseApp/releases)."
+          --note "Windows may warn that the installer is unrecognised (it isn't code-signed yet): *More info* → *Run anyway*."
+
+      - name: Stamp the version
+        if: steps.plan.outputs.release == 'true'
+        working-directory: EternaVerseDesktop
+        run: npm version ${{ steps.plan.outputs.version }} --no-git-tag-version --allow-same-version
 
       - name: Build the installer
         working-directory: EternaVerseDesktop
         run: npm run dist
 
-      # The check that can't run on the owner's managed laptop: start the
-      # packaged EternaVerse.exe (hidden) and confirm the game renders.
+      # Start the packaged EternaVerse.exe (hidden) and confirm the game renders.
       - name: Smoke-test the packaged app
         working-directory: EternaVerseDesktop
         run: npm run smoke
 
       - name: Upload installer
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: EternaVerse-Setup-${{ github.sha }}
           path: EternaVerseDesktop/release/EternaVerse-Setup-*.exe
           if-no-files-found: error
           retention-days: 14
 
-      - name: Publish release
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: EternaVerseDesktop/release/EternaVerse-Setup-*.exe
-          generate_release_notes: true
+      - name: Publish the release
+        if: steps.plan.outputs.release == 'true'
+        working-directory: EternaVerseDesktop
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${{ steps.plan.outputs.tag }}" \
+            "release/EternaVerse-Setup-${{ steps.plan.outputs.version }}.exe" \
+            --target "$GITHUB_SHA" \
+            --title "EternaVerse Desktop ${{ steps.plan.outputs.tag }}" \
+            --notes-file "${{ steps.plan.outputs.notes_file }}"
