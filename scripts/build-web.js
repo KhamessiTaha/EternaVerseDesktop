@@ -15,20 +15,24 @@ const LIVE_API = "https://eternaverseapp.vercel.app/api";
 const webDir = path.resolve(__dirname, "..", process.env.EV_WEB_DIR || "../EternaVerseApp");
 const outDir = path.resolve(__dirname, "..", "app");
 const apiUrl = process.env.EV_API_URL || LIVE_API;
+// The game release being bundled (CI passes the tag it checked out). Stamped
+// in as the game's version; without it the web build works it out from git.
+const rawGameVersion = (process.env.EV_GAME_VERSION || "").trim();
+const gameVersion = /^v?\d+\.\d+\.\d+$/.test(rawGameVersion) ? rawGameVersion : null;
 
 if (!fs.existsSync(path.join(webDir, "package.json"))) {
   console.error(`Web repo not found at ${webDir} (set EV_WEB_DIR to its path).`);
   process.exit(1);
 }
 
-console.log(`Building the web game in ${webDir}\n  API: ${apiUrl}`);
+console.log(`Building the web game in ${webDir}\n  API: ${apiUrl}\n  Game version: ${gameVersion ?? "(from git)"}`);
 // Variables already in the environment take priority over .env files in
 // Vite, so this wins over the web repo's local VITE_API_URL.
 const res = spawnSync("npm", ["run", "build"], {
   cwd: webDir,
   stdio: "inherit",
   shell: process.platform === "win32",
-  env: { ...process.env, VITE_API_URL: apiUrl },
+  env: { ...process.env, VITE_API_URL: apiUrl, ...(gameVersion ? { VITE_APP_VERSION: gameVersion } : {}) },
 });
 if (res.status !== 0) {
   console.error("Web build failed.");

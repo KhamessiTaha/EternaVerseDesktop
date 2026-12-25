@@ -82,6 +82,9 @@ function createWindow() {
     autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
+      // The sandboxed preload can't ask `app` anything; hand it the desktop
+      // release version for the game's update check.
+      additionalArguments: [`--ev-app-version=${app.getVersion()}`],
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
@@ -148,6 +151,7 @@ function runSmokeTest(win) {
           path: location.pathname,
           title: document.title,
           desktop: !!window.eternaverseDesktop,
+          appVersion: window.eternaverseDesktop?.appVersion ?? null,
         })`);
         if (r.rendered > 0) {
           clearTimeout(timer);

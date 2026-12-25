@@ -129,6 +129,8 @@ jobs:
       - name: Build the installer
         working-directory: EternaVerseDesktop
         run: npm run dist
+        env:
+          EV_GAME_VERSION: ${{ steps.game.outputs.ref }} # shown in-game as the game version
 
       # Start the packaged EternaVerse.exe (hidden) and confirm the game renders.
       - name: Smoke-test the packaged app
