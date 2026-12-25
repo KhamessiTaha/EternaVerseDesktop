@@ -1,0 +1,57 @@
+{
+  "name": "eternaverse-desktop",
+  "productName": "EternaVerse",
+  "version": "0.1.0",
+  "description": "EternaVerse - a universe simulation game (desktop edition).",
+  "author": "EternaVerse",
+  "private": true,
+  "main": "src/main.js",
+  "scripts": {
+    "build:web": "node scripts/build-web.js",
+    "icon": "node scripts/make-icon.js",
+    "start": "electron .",
+    "smoke": "node scripts/smoke.js",
+    "pack": "npm run build:web && npm run icon && electron-builder --win dir",
+    "dist": "npm run build:web && npm run icon && electron-builder --win nsis",
+    "test": "node --test"
+  },
+  "build": {
+    "appId": "com.eternaverse.desktop",
+    "productName": "EternaVerse",
+    "copyright": "Copyright © 2026 EternaVerse",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "src/**/*",
+      "app/**/*",
+      "package.json"
+    ],
+    "asar": true,
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.png"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "EternaVerse",
+      "artifactName": "EternaVerse-Setup-${version}.${ext}"
+    }
+  },
+  "devDependencies": {
+    "electron": "^41.7.1",
+    "electron-builder": "^26.18.0"
+  }
+}
