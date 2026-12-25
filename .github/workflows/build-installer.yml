@@ -4,15 +4,16 @@
 #   - a push to main: the same, and if the commits since the last release
 #     include a feat/fix/perf, a new versioned GitHub Release with the
 #     installer (version from .github/scripts/release.cjs);
-#   - the game released (EternaVerseApp's release workflow sends
-#     `game-released`): rebuild with that exact game version and release,
-#     bumped as much as the game was;
+#   - the game or the backend released (their release workflows send
+#     `game-released` / `backend-released`): rebuild with that exact version
+#     and release, bumped as much as it was;
 #   - by hand: Actions tab -> "Build installer" -> "Run workflow".
 #
-# The installer always bundles a RELEASED game version (the latest
-# EternaVerseApp release, or the one just announced) - never whatever
-# happens to be on its main branch - so every desktop release says exactly
-# which game it contains.
+# The installer plays offline, so it bundles both halves of the game: the
+# web app (EternaVerseApp) and the backend it runs locally
+# (EternaVerseApp_Backend). Always RELEASED versions of each (the latest
+# release, or the one just announced) - never whatever happens to be on a
+# main branch - so every desktop release says exactly what it contains.
 name: Build installer
 
 on:
@@ -20,11 +21,15 @@ on:
     branches: [main]
   pull_request:
   repository_dispatch:
-    types: [game-released]
+    types: [game-released, backend-released]
   workflow_dispatch:
     inputs:
       web_ref:
         description: "EternaVerseApp ref to bundle (empty = its latest release)"
+        required: false
+        default: ""
+      server_ref:
+        description: "EternaVerseApp_Backend ref to bundle (empty = its latest release)"
         required: false
         default: ""
       bump:
@@ -53,27 +58,31 @@ jobs:
           path: EternaVerseDesktop
           fetch-depth: 0 # full history + tags, for the release version
 
-      - name: Pick the game version to bundle
+      - name: Pick the game and backend versions to bundle
         id: game
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event.action }}
           DISPATCH_VERSION: ${{ github.event.client_payload.version }}
           DISPATCH_BUMP: ${{ github.event.client_payload.bump }}
           INPUT_REF: ${{ inputs.web_ref }}
+          INPUT_SERVER_REF: ${{ inputs.server_ref }}
           INPUT_BUMP: ${{ inputs.bump }}
         run: |
+          latest() { gh release view --repo "KhamessiTaha/$1" --json tagName -q .tagName 2>/dev/null || true; }
+          ref="$INPUT_REF"; server_ref="$INPUT_SERVER_REF"; bump="${INPUT_BUMP:-none}"
           if [ -n "$DISPATCH_VERSION" ]; then
-            ref="v$DISPATCH_VERSION"; bump="${DISPATCH_BUMP:-patch}"
-          elif [ -n "$INPUT_REF" ]; then
-            ref="$INPUT_REF"; bump="${INPUT_BUMP:-none}"
-          else
-            ref=$(gh release view --repo KhamessiTaha/EternaVerseApp --json tagName -q .tagName 2>/dev/null || true)
-            ref="${ref:-main}"; bump="${INPUT_BUMP:-none}"
+            bump="${DISPATCH_BUMP:-patch}"
+            if [ "$EVENT" = "backend-released" ]; then server_ref="v$DISPATCH_VERSION"; else ref="v$DISPATCH_VERSION"; fi
           fi
+          [ -n "$ref" ] || ref=$(latest EternaVerseApp)
+          [ -n "$server_ref" ] || server_ref=$(latest EternaVerseApp_Backend)
+          ref="${ref:-main}"; server_ref="${server_ref:-main}"
           echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          echo "server_ref=$server_ref" >> "$GITHUB_OUTPUT"
           echo "bump=$bump" >> "$GITHUB_OUTPUT"
-          echo "Bundling EternaVerseApp $ref (outside bump: $bump)"
+          echo "Bundling EternaVerseApp $ref + EternaVerseApp_Backend $server_ref (outside bump: $bump)"
 
       - name: Check out the game (EternaVerseApp)
         uses: actions/checkout@v5
@@ -81,6 +90,14 @@ jobs:
           repository: KhamessiTaha/EternaVerseApp
           ref: ${{ steps.game.outputs.ref }}
           path: EternaVerseApp
+          token: ${{ secrets.WEB_REPO_TOKEN || github.token }}
+
+      - name: Check out the backend (EternaVerseApp_Backend)
+        uses: actions/checkout@v5
+        with:
+          repository: KhamessiTaha/EternaVerseApp_Backend
+          ref: ${{ steps.game.outputs.server_ref }}
+          path: EternaVerseApp_Backend
           token: ${{ secrets.WEB_REPO_TOKEN || github.token }}
 
       - name: Set up Node
@@ -91,6 +108,7 @@ jobs:
           cache-dependency-path: |
             EternaVerseDesktop/package-lock.json
             EternaVerseApp/package-lock.json
+            EternaVerseApp_Backend/package-lock.json
 
       - name: Install game dependencies
         working-directory: EternaVerseApp
@@ -118,7 +136,8 @@ jobs:
         run: >-
           node .github/scripts/release.cjs plan
           --extra-bump "${{ steps.game.outputs.bump }}"
-          --note "Bundles the game at **EternaVerseApp ${{ steps.game.outputs.ref }}** (https://github.com/KhamessiTaha/EternaVerseApp/releases)."
+          --note "Bundles the game at **EternaVerseApp ${{ steps.game.outputs.ref }}** (https://github.com/KhamessiTaha/EternaVerseApp/releases) and its offline backend at **EternaVerseApp_Backend ${{ steps.game.outputs.server_ref }}** (https://github.com/KhamessiTaha/EternaVerseApp_Backend/releases)."
+          --note "Plays fully offline: saves live in %APPDATA%\\EternaVerse\\saves. Website accounts don't carry over."
           --note "Windows may warn that the installer is unrecognised (it isn't code-signed yet): *More info* → *Run anyway*."
 
       - name: Stamp the version
@@ -132,7 +151,8 @@ jobs:
         env:
           EV_GAME_VERSION: ${{ steps.game.outputs.ref }} # shown in-game as the game version
 
-      # Start the packaged EternaVerse.exe (hidden) and confirm the game renders.
+      # Start the packaged EternaVerse.exe (hidden) and confirm the game signs
+      # into its local profile, reaches the dashboard and can save a universe.
       - name: Smoke-test the packaged app
         working-directory: EternaVerseDesktop
         run: npm run smoke

@@ -10,21 +10,37 @@
 // path), localStorage is shared by every local file, and absolute asset
 // paths (/assets/...) point at the drive root. On a real origin the web build
 // runs unchanged.
-const { app, BrowserWindow, Menu, protocol, net, shell, screen } = require("electron");
+//
+// The desktop edition plays OFFLINE: the game's own backend (bundled into
+// ./server by scripts/build-server.js) runs in this process on loopback and
+// saves to <userData>/saves. The game calls app://eternaverse/api/..., which
+// the protocol handler forwards to it - see src/apiProxy.js.
+const { app, BrowserWindow, Menu, protocol, net, shell, screen, dialog } = require("electron");
 const path = require("node:path");
 const fs = require("node:fs");
+const os = require("node:os");
 const { pathToFileURL } = require("node:url");
 const { resolveAppFile } = require("./resolve");
+const { apiTarget, forward } = require("./apiProxy");
 
 const SCHEME = "app";
 const HOST = "eternaverse";
 const ORIGIN = `${SCHEME}://${HOST}`;
 const APP_DIR = path.join(__dirname, "..", "app");
+// Outside the asar (electron-builder extraResources): it has its own
+// node_modules, which is simplest to ship as plain files.
+const SERVER_DIR = app.isPackaged
+  ? path.join(process.resourcesPath, "server")
+  : path.join(__dirname, "..", "server");
 const SMOKE = process.argv.includes("--smoke-test");
+
+// A smoke run gets a throwaway profile - its own saves, localStorage and
+// window state - so it can never touch (or be confused by) a real player's.
+if (SMOKE) app.setPath("userData", fs.mkdtempSync(path.join(os.tmpdir(), "eternaverse-smoke-")));
 
 // Must run before `ready`. `standard` makes it behave like http(s) for
 // relative URLs and storage; `secure` lets it use APIs that need a secure
-// context; fetch/CORS so the game can call the live API from it.
+// context; fetch/CORS so the game can call its API from it.
 protocol.registerSchemesAsPrivileged([
   {
     scheme: SCHEME,
@@ -83,8 +99,9 @@ function createWindow() {
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
       // The sandboxed preload can't ask `app` anything; hand it the desktop
-      // release version for the game's update check.
-      additionalArguments: [`--ev-app-version=${app.getVersion()}`],
+      // release version (for the update check) and tell the game it is
+      // playing on the local backend.
+      additionalArguments: [`--ev-app-version=${app.getVersion()}`, "--ev-offline=1"],
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
@@ -135,43 +152,95 @@ function createWindow() {
 
 // ------------------------------------------------------------ smoke test
 //
-// `npm run smoke` launches the real app hidden, waits for React to render,
-// prints what it found and exits non-zero on failure. It proves the packaged
-// files, the protocol and the router all work - without anyone clicking.
+// `npm run smoke` launches the real app hidden and waits until the game has
+// signed into its local profile and shown the dashboard - which proves the
+// packaged files, the protocol, the router, the bundled backend, the API
+// proxy and the save folder all work - then prints what it found and exits
+// non-zero on failure. It runs on a throwaway profile (see SMOKE above).
 function runSmokeTest(win) {
   const fail = (why) => { console.error(`SMOKE FAIL: ${why}`); app.exit(1); };
-  const timer = setTimeout(() => fail("timed out waiting for the game to render"), 30000);
+  const timer = setTimeout(() => fail("timed out waiting for the game to reach the dashboard"), 45000);
   win.webContents.on("did-fail-load", (_e, code, desc, url) => fail(`load failed ${code} ${desc} ${url}`));
   win.webContents.on("did-finish-load", async () => {
     try {
-      // Give React a moment to mount and route.
-      for (let i = 0; i < 40; i++) {
-        const r = await win.webContents.executeJavaScript(`({
-          rendered: document.getElementById('root')?.children.length || 0,
-          path: location.pathname,
-          title: document.title,
-          desktop: !!window.eternaverseDesktop,
-          appVersion: window.eternaverseDesktop?.appVersion ?? null,
-        })`);
-        if (r.rendered > 0) {
+      let last = null;
+      for (let i = 0; i < 120; i++) {
+        last = await win.webContents.executeJavaScript(`(async () => {
+          const token = localStorage.getItem('token');
+          let api = null;
+          let created = null;
+          if (token) {
+            const auth = { Authorization: 'Bearer ' + token };
+            api = (await fetch('/api/universe', { headers: auth })).status;
+            // A write with a body, through the same proxy the game uses.
+            if (api === 200 && location.pathname === '/dashboard') {
+              created = (await fetch('/api/universe', {
+                method: 'POST',
+                headers: { ...auth, 'Content-Type': 'application/json' },
+                body: JSON.stringify({ name: 'Smoke Test', difficulty: 'Beginner' }),
+              })).status;
+            }
+          }
+          return {
+            rendered: document.getElementById('root')?.children.length || 0,
+            path: location.pathname,
+            title: document.title,
+            desktop: !!window.eternaverseDesktop,
+            offline: !!window.eternaverseDesktop?.offline,
+            appVersion: window.eternaverseDesktop?.appVersion ?? null,
+            api,
+            created,
+          };
+        })()`);
+        if (last.rendered > 0 && last.path === "/dashboard" && last.api === 200 && last.created === 201) {
           clearTimeout(timer);
-          console.log(`SMOKE OK: ${JSON.stringify(r)}`);
+          console.log(`SMOKE OK: ${JSON.stringify(last)}`);
           app.exit(0);
           return;
         }
         await new Promise((res) => setTimeout(res, 250));
       }
-      fail("the page loaded but React rendered nothing");
+      fail(`never reached a signed-in dashboard: ${JSON.stringify(last)}`);
     } catch (err) {
       fail(err.message);
     }
   });
 }
 
+// ------------------------------------------------------------ local backend
+
+let backend = null;
+
+async function startBackend() {
+  const entry = path.join(SERVER_DIR, "local", "server.js");
+  if (!fs.existsSync(entry)) {
+    throw new Error(`The game server is missing (${entry}). Run \`npm run build:server\`.`);
+  }
+  const { startLocalServer, LOCAL_KEY_HEADER } = require(entry);
+  const dataDir = path.join(app.getPath("userData"), "saves");
+  const server = await startLocalServer({ dataDir });
+  return { ...server, keyHeader: LOCAL_KEY_HEADER, dataDir };
+}
+
 // ------------------------------------------------------------ lifecycle
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
+  try {
+    backend = await startBackend();
+  } catch (err) {
+    if (SMOKE) {
+      console.error(`SMOKE FAIL: backend did not start: ${err.stack || err.message}`);
+    } else {
+      dialog.showErrorBox("EternaVerse could not start", `The local game server failed to start.\n\n${err.message}`);
+    }
+    app.exit(1);
+    return;
+  }
+
   protocol.handle(SCHEME, (request) => {
+    const target = apiTarget(request.url, backend.port);
+    if (target) return forward(request, target, { [backend.keyHeader]: backend.accessKey });
+
     const file = resolveAppFile(APP_DIR, request.url, fs.existsSync);
     if (!file) return new Response("Not found", { status: 404 });
     return net.fetch(pathToFileURL(file).toString());
@@ -197,3 +266,7 @@ app.whenReady().then(() => {
 });
 
 app.on("window-all-closed", () => app.quit());
+
+// Saves are written synchronously as they happen, so there is nothing to
+// flush - just stop listening.
+app.on("will-quit", () => { backend?.close(); });

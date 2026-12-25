@@ -2,9 +2,9 @@
 //
 // Deliberately tiny: the page runs sandboxed with no Node access. It exposes
 // one read-only flag object so the web code can tell it's on desktop (the
-// update check, the version shown in the pause menu; later Steam features,
-// offline mode) without the web build depending on Electron at all - in a
-// browser it's undefined.
+// update check, the version shown in the pause menu, offline play on the
+// local profile; later Steam features) without the web build depending on
+// Electron at all - in a browser it's undefined.
 const { contextBridge } = require("electron");
 
 // Passed by main.js via webPreferences.additionalArguments.
@@ -14,4 +14,6 @@ contextBridge.exposeInMainWorld("eternaverseDesktop", Object.freeze({
   platform: process.platform,
   electron: process.versions.electron,
   appVersion: arg("ev-app-version"),
+  // The game talks to the bundled backend and its one local profile.
+  offline: arg("ev-offline") === "1",
 }));
