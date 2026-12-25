@@ -11,8 +11,8 @@
     "icon": "node scripts/make-icon.js",
     "start": "electron .",
     "smoke": "node scripts/smoke.js",
-    "pack": "npm run build:web && npm run icon && electron-builder --win dir",
-    "dist": "npm run build:web && npm run icon && electron-builder --win nsis",
+    "pack": "npm run build:web && npm run icon && electron-builder --win dir --publish never",
+    "dist": "npm run build:web && npm run icon && electron-builder --win nsis --publish never",
     "test": "node --test"
   },
   "build": {

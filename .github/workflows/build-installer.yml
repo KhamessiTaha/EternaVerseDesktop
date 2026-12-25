@@ -1,0 +1,103 @@
+# Builds the Windows installer on GitHub's machines.
+#
+#   - every push to main / every PR: build, unit-test, smoke-test the packaged
+#     app, and attach the installer to the run as a downloadable artifact;
+#   - a version tag (git tag v0.2.0 && git push --tags): the same, plus a
+#     GitHub Release with the installer attached, versioned from the tag;
+#   - or run it by hand from the Actions tab ("Run workflow").
+#
+# The game itself comes from the EternaVerseApp repo, checked out next to this
+# one exactly like the local folder layout, so `build:web` finds it at
+# ../EternaVerseApp. That repo is public today; if it ever goes private, add a
+# repository secret WEB_REPO_TOKEN (a fine-grained token with read access to
+# EternaVerseApp) and nothing else needs to change.
+name: Build installer
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      web_ref:
+        description: "EternaVerseApp branch, tag or commit to build"
+        required: false
+        default: "main"
+
+permissions:
+  contents: write # only used to publish a Release on version tags
+
+concurrency:
+  group: installer-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out the desktop shell
+        uses: actions/checkout@v4
+        with:
+          path: EternaVerseDesktop
+
+      - name: Check out the game (EternaVerseApp)
+        uses: actions/checkout@v4
+        with:
+          repository: KhamessiTaha/EternaVerseApp
+          ref: ${{ inputs.web_ref || 'main' }}
+          path: EternaVerseApp
+          token: ${{ secrets.WEB_REPO_TOKEN || github.token }}
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22 # electron-builder needs >= 22.12
+          cache: npm
+          cache-dependency-path: |
+            EternaVerseDesktop/package-lock.json
+            EternaVerseApp/package-lock.json
+
+      - name: Install game dependencies
+        working-directory: EternaVerseApp
+        run: npm ci
+
+      - name: Install desktop dependencies
+        working-directory: EternaVerseDesktop
+        run: npm ci
+
+      - name: Unit tests
+        working-directory: EternaVerseDesktop
+        run: npm test
+
+      - name: Version from tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        working-directory: EternaVerseDesktop
+        shell: bash
+        run: npm version "${GITHUB_REF_NAME#v}" --no-git-tag-version --allow-same-version
+
+      - name: Build the installer
+        working-directory: EternaVerseDesktop
+        run: npm run dist
+
+      # The check that can't run on the owner's managed laptop: start the
+      # packaged EternaVerse.exe (hidden) and confirm the game renders.
+      - name: Smoke-test the packaged app
+        working-directory: EternaVerseDesktop
+        run: npm run smoke
+
+      - name: Upload installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: EternaVerse-Setup-${{ github.sha }}
+          path: EternaVerseDesktop/release/EternaVerse-Setup-*.exe
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: EternaVerseDesktop/release/EternaVerse-Setup-*.exe
+          generate_release_notes: true
