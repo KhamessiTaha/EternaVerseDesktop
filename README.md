@@ -25,7 +25,13 @@ Projects/EternaVerse/
 | `npm run smoke` | Launches the app hidden and checks the game renders (`-- --dev` uses `electron .`). |
 | `npm run pack` | Builds an unpacked app in `release/win-unpacked/` (quick test, no installer). |
 | `npm run dist` | Builds the installer, `release/EternaVerse-Setup-<version>.exe`. |
-| `npm test` | Unit tests (the URL-to-file resolver). |
+| `npm test` | Unit tests (URL resolver, lockfile check). |
+| `npm run fix:lockfile` | Points `package-lock.json` back at the public npm registry (see below). |
+
+**After `npm install` on a machine that uses a private npm mirror**, run
+`npm run fix:lockfile` before committing. Otherwise the lockfile records the
+mirror's addresses and CI can't install (`E401`). `npm test` and CI both
+check for this.
 
 To test against a local backend:
 `EV_API_URL=http://localhost:3000/api npm run build:web`. Without

@@ -38,12 +38,12 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Check out the desktop shell
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           path: EternaVerseDesktop
 
       - name: Check out the game (EternaVerseApp)
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           repository: KhamessiTaha/EternaVerseApp
           ref: ${{ inputs.web_ref || 'main' }}
@@ -51,7 +51,7 @@ jobs:
           token: ${{ secrets.WEB_REPO_TOKEN || github.token }}
 
       - name: Set up Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: 22 # electron-builder needs >= 22.12
           cache: npm
@@ -62,6 +62,12 @@ jobs:
       - name: Install game dependencies
         working-directory: EternaVerseApp
         run: npm ci
+
+      # A lockfile written through a private registry mirror can't be
+      # installed here (E401). Say so plainly instead of failing inside npm.
+      - name: Check the lockfile uses the public npm registry
+        working-directory: EternaVerseDesktop
+        run: node scripts/check-lockfile.js
 
       - name: Install desktop dependencies
         working-directory: EternaVerseDesktop
