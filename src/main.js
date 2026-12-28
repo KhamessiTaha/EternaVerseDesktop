@@ -108,6 +108,9 @@ function createWindow() {
       // A game's music and SFX shouldn't wait for a click the way a web
       // page's must.
       autoplayPolicy: "no-user-gesture-required",
+      // The smoke test never shows its window; a hidden page that is
+      // throttled never ticks animation frames, so the game loop would stall.
+      backgroundThrottling: !SMOKE,
       devTools: !app.isPackaged,
     },
   });
@@ -152,33 +155,52 @@ function createWindow() {
 
 // ------------------------------------------------------------ smoke test
 //
-// `npm run smoke` launches the real app hidden and waits until the game has
-// signed into its local profile and shown the dashboard - which proves the
-// packaged files, the protocol, the router, the bundled backend, the API
-// proxy and the save folder all work - then prints what it found and exits
-// non-zero on failure. It runs on a throwaway profile (see SMOKE above).
+// `npm run smoke` launches the real app hidden and plays it as far as the
+// first frames of a universe:
+//   1. the game signs into its local profile and shows the dashboard, which
+//      proves the packaged files, the protocol, the router, the bundled
+//      backend, the API proxy and the save folder all work;
+//   2. it creates a universe through the API and opens it, then waits for the
+//      in-game HUD, which only appears once the universe scene has been built
+//      and its update loop has run - with no uncaught error on the page.
+// It prints what it found and exits non-zero on failure. It runs on a
+// throwaway profile (see SMOKE above).
 function runSmokeTest(win) {
   const fail = (why) => { console.error(`SMOKE FAIL: ${why}`); app.exit(1); };
-  const timer = setTimeout(() => fail("timed out waiting for the game to reach the dashboard"), 45000);
+  const timer = setTimeout(() => fail("timed out before the game was playable"), 50000);
+  const wait = (ms) => new Promise((res) => setTimeout(res, ms));
+  const page = (js) => win.webContents.executeJavaScript(js);
   win.webContents.on("did-fail-load", (_e, code, desc, url) => fail(`load failed ${code} ${desc} ${url}`));
-  win.webContents.on("did-finish-load", async () => {
+  win.webContents.once("did-finish-load", async () => {
     try {
-      let last = null;
-      for (let i = 0; i < 120; i++) {
-        last = await win.webContents.executeJavaScript(`(async () => {
+      // Record anything the page throws from here on.
+      await page(`(() => {
+        window.__smokeErrors = [];
+        const note = (m) => window.__smokeErrors.push(String(m).slice(0, 300));
+        window.addEventListener('error', (e) => note(e.error?.stack || e.message));
+        window.addEventListener('unhandledrejection', (e) => note(e.reason?.stack || e.reason));
+      })()`);
+
+      let dash = null;
+      for (let i = 0; i < 120 && !dash?.universeId; i++) {
+        if (i) await wait(250);
+        dash = await page(`(async () => {
           const token = localStorage.getItem('token');
           let api = null;
           let created = null;
+          let universeId = null;
           if (token) {
             const auth = { Authorization: 'Bearer ' + token };
             api = (await fetch('/api/universe', { headers: auth })).status;
             // A write with a body, through the same proxy the game uses.
             if (api === 200 && location.pathname === '/dashboard') {
-              created = (await fetch('/api/universe', {
+              const res = await fetch('/api/universe', {
                 method: 'POST',
                 headers: { ...auth, 'Content-Type': 'application/json' },
                 body: JSON.stringify({ name: 'Smoke Test', difficulty: 'Beginner' }),
-              })).status;
+              });
+              created = res.status;
+              if (created === 201) universeId = (await res.json()).universe?._id ?? null;
             }
           }
           return {
@@ -190,17 +212,38 @@ function runSmokeTest(win) {
             appVersion: window.eternaverseDesktop?.appVersion ?? null,
             api,
             created,
+            universeId,
           };
         })()`);
-        if (last.rendered > 0 && last.path === "/dashboard" && last.api === 200 && last.created === 201) {
+      }
+      if (!dash?.universeId) return fail(`never reached a signed-in dashboard: ${JSON.stringify(dash)}`);
+      console.log(`SMOKE dashboard: ${JSON.stringify(dash)}`);
+
+      // Open the universe the way a link inside the game would.
+      await page(`(() => {
+        history.pushState({}, '', '/gameplay/${dash.universeId}');
+        dispatchEvent(new PopStateEvent('popstate'));
+      })()`);
+
+      let play = null;
+      for (let i = 0; i < 120; i++) {
+        await wait(250);
+        play = await page(`({
+          path: location.pathname,
+          rendered: document.getElementById('root')?.children.length || 0,
+          canvas: !!document.querySelector('#phaser-container canvas'),
+          hud: [...document.querySelectorAll('span')].some((s) => s.textContent === 'Pos'),
+          errors: window.__smokeErrors,
+        })`);
+        if (play.errors.length) return fail(`the game threw: ${JSON.stringify(play)}`);
+        if (play.rendered > 0 && play.canvas && play.hud) {
           clearTimeout(timer);
-          console.log(`SMOKE OK: ${JSON.stringify(last)}`);
+          console.log(`SMOKE OK: ${JSON.stringify({ ...dash, game: play })}`);
           app.exit(0);
           return;
         }
-        await new Promise((res) => setTimeout(res, 250));
       }
-      fail(`never reached a signed-in dashboard: ${JSON.stringify(last)}`);
+      fail(`the universe never came to life: ${JSON.stringify(play)}`);
     } catch (err) {
       fail(err.message);
     }
