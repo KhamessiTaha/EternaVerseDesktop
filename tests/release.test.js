@@ -99,3 +99,32 @@ test("plan reads real git history and writes the workflow outputs", () => {
   assert.doesNotMatch(notes, /first/, "commits before the last tag are not repeated");
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+test("several tags on one commit: the highest version is the last release", () => {
+  // Game/backend releases re-tag the same desktop commit, so tags pile up.
+  // The real history: v0.3.0 + v0.4.0 on one commit, v0.3.1 + v0.3.2 on the next.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rel-"));
+  const g = (...a) => execFileSync("git", a, { cwd: dir, encoding: "utf8" });
+  g("init", "-q", "-b", "main");
+  g("config", "user.email", "ci@example.com");
+  g("config", "user.name", "ci");
+  g("config", "commit.gpgsign", "false");
+  fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ version: "0.0.0" }));
+  g("add", ".");
+  g("commit", "-q", "-m", "feat: offline");
+  g("tag", "v0.3.0");
+  g("tag", "v0.4.0");
+  g("commit", "-q", "--allow-empty", "-m", "test: smoke");
+  g("tag", "v0.3.1");
+  g("tag", "v0.3.2");
+  g("tag", "v0.10.0-rc");
+
+  const out = path.join(dir, "out.txt");
+  execFileSync(process.execPath, [path.join(__dirname, "..", ".github", "scripts", "release.cjs"), "plan", "--extra-bump", "minor"], {
+    cwd: dir,
+    env: { ...process.env, GITHUB_OUTPUT: out, RUNNER_TEMP: dir, GITHUB_SERVER_URL: "", GITHUB_REPOSITORY: "" },
+  });
+  const vars = Object.fromEntries(fs.readFileSync(out, "utf8").trim().split("\n").map((l) => l.split("=")));
+  assert.equal(vars.tag, "v0.5.0", "never re-plans an existing version");
+  fs.rmSync(dir, { recursive: true, force: true });
+});
