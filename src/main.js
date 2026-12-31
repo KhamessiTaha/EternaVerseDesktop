@@ -232,7 +232,10 @@ function runSmokeTest(win) {
           path: location.pathname,
           rendered: document.getElementById('root')?.children.length || 0,
           canvas: !!document.querySelector('#phaser-container canvas'),
-          hud: [...document.querySelectorAll('span')].some((s) => s.textContent === 'Pos'),
+          // The telemetry bar's hook; the old "Pos" label covers builds of
+          // the web app from before the Spectral lines rework.
+          hud: !!document.querySelector('[data-hud="telemetry"]')
+            || [...document.querySelectorAll('span')].some((s) => s.textContent === 'Pos'),
           errors: window.__smokeErrors,
         })`);
         if (play.errors.length) return fail(`the game threw: ${JSON.stringify(play)}`);
