@@ -15,7 +15,7 @@
 // ./server by scripts/build-server.js) runs in this process on loopback and
 // saves to <userData>/saves. The game calls app://eternaverse/api/..., which
 // the protocol handler forwards to it - see src/apiProxy.js.
-const { app, BrowserWindow, Menu, protocol, net, shell, screen, dialog } = require("electron");
+const { app, BrowserWindow, Menu, protocol, net, shell, screen, dialog, ipcMain } = require("electron");
 const path = require("node:path");
 const fs = require("node:fs");
 const os = require("node:os");
@@ -157,9 +157,10 @@ function createWindow() {
 //
 // `npm run smoke` launches the real app hidden and plays it as far as the
 // first frames of a universe:
-//   1. the game signs into its local profile and shows the dashboard, which
-//      proves the packaged files, the protocol, the router, the bundled
-//      backend, the API proxy and the save folder all work;
+//   1. the game signs into its local profile and shows the main menu with no
+//      error on the page, which proves the packaged files, the protocol, the
+//      router, the bundled backend, the API proxy and the save folder all
+//      work, and that the shell offers the menu its quit();
 //   2. it creates a universe through the API and opens it, then waits for the
 //      in-game HUD, which only appears once the universe scene has been built
 //      and its update loop has run - with no uncaught error on the page.
@@ -193,7 +194,7 @@ function runSmokeTest(win) {
             const auth = { Authorization: 'Bearer ' + token };
             api = (await fetch('/api/universe', { headers: auth })).status;
             // A write with a body, through the same proxy the game uses.
-            if (api === 200 && location.pathname === '/dashboard') {
+            if (api === 200 && location.pathname === '/menu' && document.querySelector('[data-menu]')) {
               const res = await fetch('/api/universe', {
                 method: 'POST',
                 headers: { ...auth, 'Content-Type': 'application/json' },
@@ -214,12 +215,17 @@ function runSmokeTest(win) {
             created,
             universeId,
             intro: !!document.querySelector('[data-intro]'),
+            menu: document.querySelector('[data-menu]')?.getAttribute('data-menu-state') ?? null,
+            quit: typeof window.eternaverseDesktop?.quit === 'function',
+            errors: window.__smokeErrors,
           };
         })()`);
       }
-      if (!dash?.universeId) return fail(`never reached a signed-in dashboard: ${JSON.stringify(dash)}`);
+      if (!dash?.universeId) return fail(`never reached the main menu: ${JSON.stringify(dash)}`);
       if (dash.intro) return fail("the launch intro played in a smoke run");
-      console.log(`SMOKE dashboard: ${JSON.stringify(dash)}`);
+      if (dash.errors?.length) return fail(`the main menu threw: ${JSON.stringify(dash)}`);
+      if (!dash.quit) return fail("the shell gave the page no quit()");
+      console.log(`SMOKE menu: ${JSON.stringify(dash)}`);
 
       // Open the universe the way a link inside the game would.
       await page(`(() => {
@@ -314,6 +320,13 @@ app.whenReady().then(async () => {
 });
 
 app.on("window-all-closed", () => app.quit());
+
+// The main menu's Quit to desktop (preload.js quit()). Only our own window
+// can send it; the backend closes through will-quit below.
+ipcMain.on("ev:quit", (e) => {
+  if (mainWindow && e.sender !== mainWindow.webContents) return;
+  app.quit();
+});
 
 // Saves are written synchronously as they happen, so there is nothing to
 // flush - just stop listening.
