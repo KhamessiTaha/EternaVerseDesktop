@@ -101,7 +101,7 @@ function createWindow() {
       // The sandboxed preload can't ask `app` anything; hand it the desktop
       // release version (for the update check) and tell the game it is
       // playing on the local backend.
-      additionalArguments: [`--ev-app-version=${app.getVersion()}`, "--ev-offline=1"],
+      additionalArguments: [`--ev-app-version=${app.getVersion()}`, "--ev-offline=1", ...(SMOKE ? ["--ev-smoke=1"] : [])],
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
@@ -213,10 +213,12 @@ function runSmokeTest(win) {
             api,
             created,
             universeId,
+            intro: !!document.querySelector('[data-intro]'),
           };
         })()`);
       }
       if (!dash?.universeId) return fail(`never reached a signed-in dashboard: ${JSON.stringify(dash)}`);
+      if (dash.intro) return fail("the launch intro played in a smoke run");
       console.log(`SMOKE dashboard: ${JSON.stringify(dash)}`);
 
       // Open the universe the way a link inside the game would.

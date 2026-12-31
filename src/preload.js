@@ -16,4 +16,6 @@ contextBridge.exposeInMainWorld("eternaverseDesktop", Object.freeze({
   appVersion: arg("ev-app-version"),
   // The game talks to the bundled backend and its one local profile.
   offline: arg("ev-offline") === "1",
+  // A smoke-test run: the game skips the launch intro.
+  smoke: arg("ev-smoke") === "1",
 }));
