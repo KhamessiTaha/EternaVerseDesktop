@@ -50,13 +50,40 @@ concurrency:
 jobs:
   windows:
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 40 # up to 10 of them waiting for a game/backend release
     steps:
       - name: Check out the desktop shell
         uses: actions/checkout@v5
         with:
           path: EternaVerseDesktop
           fetch-depth: 0 # full history + tags, for the release version
+
+      # Pushing the game, the backend and the desktop shell together races:
+      # this run would otherwise bundle the game's PREVIOUS release while the
+      # new one is still being published, and the smoke test then fails on a
+      # game older than the shell. Wait (10 minutes at most) for any release
+      # run still going in either repo; its `game-released` dispatch follows
+      # anyway, but this run then bundles the right version too.
+      - name: Wait for game or backend releases still being published
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          unfinished() {
+            gh api "repos/KhamessiTaha/$1/actions/workflows/release.yml/runs?per_page=20" \
+              -q '[.workflow_runs[] | select(.status != "completed")] | length' 2>/dev/null || echo 0
+          }
+          deadline=$((SECONDS + 600))
+          while :; do
+            app=$(unfinished EternaVerseApp); backend=$(unfinished EternaVerseApp_Backend)
+            [ "$app" = "0" ] && [ "$backend" = "0" ] && break
+            if [ "$SECONDS" -ge "$deadline" ]; then
+              echo "::warning::A game or backend release is still running after 10 minutes; bundling the latest releases anyway"
+              break
+            fi
+            echo "Release runs still going: EternaVerseApp $app, EternaVerseApp_Backend $backend. Checking again in 10s"
+            sleep 10
+          done
 
       - name: Pick the game and backend versions to bundle
         id: game
@@ -152,7 +179,7 @@ jobs:
           EV_GAME_VERSION: ${{ steps.game.outputs.ref }} # shown in-game as the game version
 
       # Start the packaged EternaVerse.exe (hidden) and confirm the game signs
-      # into its local profile, reaches the dashboard and can save a universe.
+      # into its local profile, reaches the main menu and can save a universe.
       - name: Smoke-test the packaged app
         working-directory: EternaVerseDesktop
         run: npm run smoke
