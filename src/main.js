@@ -272,7 +272,9 @@ async function startBackend() {
   }
   const { startLocalServer, LOCAL_KEY_HEADER } = require(entry);
   const dataDir = path.join(app.getPath("userData"), "saves");
-  const server = await startLocalServer({ dataDir });
+  // Unpackaged (`npx electron .`) the Warden is an admin: the DevPanel on K.
+  // A packaged build, and so every player's, never is.
+  const server = await startLocalServer({ dataDir, admin: !app.isPackaged });
   return { ...server, keyHeader: LOCAL_KEY_HEADER, dataDir };
 }
 
